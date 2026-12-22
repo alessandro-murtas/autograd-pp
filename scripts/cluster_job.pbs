@@ -1,0 +1,29 @@
+#!/bin/bash
+# Strong/weak scaling on one whole node of the cluster (PBS).
+# Submit from the repository root:  qsub scripts/cluster_job.pbs
+# Output: results/strong.csv, results/weak.csv, results/node.txt, and the log matmul_scaling.o<jobid>
+#PBS -N matmul_scaling
+#PBS -q scalability
+# all 112 ncpus = whole node (place=excl is forbidden by cluster policy)
+#PBS -l select=1:ncpus=112
+#PBS -l walltime=00:30:00
+#PBS -j oe
+set -euo pipefail
+cd "$PBS_O_WORKDIR"
+
+# build on the compute node: -march=native must match the CPU that runs the benchmark
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 16
+
+mkdir -p results
+{ hostname; lscpu; lscpu -p=cpu,core,socket; readlink -f /usr/lib/x86_64-linux-gnu/libopenblas.so; } > results/node.txt
+
+# One place per physical core, all of socket 0 first. Linux numbers the cpus alternating between sockets,
+# so OMP_PLACES=cores puts close-bound threads on both sockets already at p=2 (qsub -v OMP_PLACES=cores to get that).
+OMP_PLACES=${OMP_PLACES:-$(lscpu -p=cpu,core,socket | grep -v '^#' | awk -F, '!seen[$2]++' | sort -t, -k3,3n -k2,2n \
+    | awk -F, '{ printf "%s{%s}", (NR > 1 ? "," : ""), $1 }')}
+export OMP_PLACES
+echo "OMP_PLACES=$OMP_PLACES"
+
+# 2 sockets x 28 cores: 24-28-32 bracket the point where threads move to the 2nd socket
+THREADS=${THREADS:-"1 2 4 8 16 24 28 32 42 56"} scripts/scaling.sh build results
